@@ -1,275 +1,113 @@
 <div align="center">
 
-# 🗂️ DocSaaS — Infraestrutura AWS
+# DocSaaS · infraestrutura na AWS
 
-**Infraestrutura serverless na AWS para um SaaS de gestão de documentos multi-tenant**
+**Um SaaS de documentos para várias empresas, com a infraestrutura escrita em código.**
 
-[![CloudFormation](https://img.shields.io/badge/AWS-CloudFormation-FF9900?style=for-the-badge&logo=amazon-aws&logoColor=white)](https://aws.amazon.com/cloudformation/)
-[![Lambda](https://img.shields.io/badge/AWS-Lambda-FF9900?style=for-the-badge&logo=aws-lambda&logoColor=white)](https://aws.amazon.com/lambda/)
-[![Node.js](https://img.shields.io/badge/Node.js-24.x-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![License](https://img.shields.io/badge/Licença-MIT-blue?style=for-the-badge)](LICENSE)
+Seis templates CloudFormation e três funções Lambda para guardar,<br>
+isolar, arquivar e avisar sobre documentos de cada cliente.
 
-*Trabalho de Conclusão de Curso — Infraestrutura AWS provisionada via IaC (CloudFormation)*
+[Wiki](docs/wiki/Home.md) · [Testar sem conta AWS](#testar-sem-conta-aws) · [Publicar na AWS](docs/wiki/06-publicar-na-aws.md) · [Em que pé está](#em-que-pé-está)
+
+![CloudFormation](https://img.shields.io/badge/CloudFormation-232f3e)
+![Lambda](https://img.shields.io/badge/Lambda-232f3e)
+![API Gateway](https://img.shields.io/badge/API_Gateway-232f3e)
+![S3](https://img.shields.io/badge/S3-232f3e)
+![DynamoDB](https://img.shields.io/badge/DynamoDB-232f3e)
+![KMS](https://img.shields.io/badge/KMS-232f3e)
+![Node.js](https://img.shields.io/badge/Node.js_24-232f3e?logo=nodedotjs&logoColor=white)
+
+<img src="docs/imagens/arquitetura.webp" width="900" alt="Arquitetura: aplicação, API Gateway, três Lambdas, S3, DynamoDB, SNS, KMS e CloudWatch">
+
+<sub>Desenho da arquitetura do projeto. Trabalho de conclusão de curso.</sub>
 
 </div>
 
----
+## O problema
 
-## 📌 Visão Geral
+Várias empresas guardam documentos no mesmo sistema, e uma nunca pode ver o que é da outra. Arquivos antigos precisam continuar guardados sem custar como os novos. E tudo tem de poder ser recriado do zero, sem clicar no painel da AWS.
 
-Este repositório contém a **camada de infraestrutura AWS** da plataforma DocSaaS — um SaaS de gestão de documentos multi-tenant. Toda a infraestrutura é definida como código usando AWS CloudFormation e segue uma arquitetura completamente serverless.
+## O que o projeto define
 
-> A plataforma é desenvolvida por duas equipes independentes. Este repositório cobre **apenas a camada de infraestrutura**.
+- **Uma pasta por cliente.** O arquivo fica em `tenant/documento/arquivo`, e o tenant sai do token de quem pede.
+- **Envio direto ao S3.** A Lambda entrega uma URL que vale 15 minutos; o arquivo não passa por ela.
+- **Arquivo morto automático.** Depois de 365 dias, o S3 muda o objeto para o Glacier Deep Archive.
+- **Apagar sem perder.** O documento some da lista, mas o registro de quem apagou e o arquivo ficam.
+- **Criptografia com chave própria.** S3 e DynamoDB usam uma chave KMS com troca anual.
 
-| Equipe | Stack | Responsabilidade |
-|--------|-------|-----------------|
-| **MVP / Aplicação** | React · Node.js · Supabase | Frontend, regras de negócio, autenticação |
-| **Infraestrutura** *(este repo)* | CloudFormation · Lambda · S3 · DynamoDB | Armazenamento, controle de acesso, arquivamento, notificações |
+Este repositório cuida só da infraestrutura. A aplicação (React, Node.js e Supabase) é de outra equipe.
 
----
+## Os seis templates
 
-## 🏗️ Arquitetura
-
-```
-╔══════════════════════════════════════════════════════════════╗
-║              Camada MVP / Aplicação                          ║
-║   React  ──▶  Node.js / Express  ──▶  Supabase Auth + DB    ║
-╚══════════════════════════╦═══════════════════════════════════╝
-                           ║  HTTPS · JWT
-                           ▼
-╔══════════════════════════════════════════════════════════════╗
-║         Camada de Infraestrutura AWS  (este repositório)     ║
-║                                                              ║
-║  ┌──────────────────────────────────────────────────────┐   ║
-║  │          Amazon API Gateway  (REST)                   │   ║
-║  │  POST /documents/upload-url                           │   ║
-║  │  GET  /documents/download-url/{id}                    │   ║
-║  │  GET  /documents                                      │   ║
-║  │  DELETE /documents/{id}                               │   ║
-║  └────────────┬─────────────────────┬────────────────────┘   ║
-║               │                     │                        ║
-║   ┌───────────▼──────────┐ ┌────────▼──────────────┐        ║
-║   │  λ access-verifier   │ │  λ metadata-handler   │        ║
-║   │  JWT · Pre-signed URL│ │  DynamoDB CRUD · SNS  │        ║
-║   └───────────┬──────────┘ └────────┬──────────────┘        ║
-║               │                     │                        ║
-║   ┌───────────▼──────┐   ┌──────────▼──────────────┐        ║
-║   │   AWS KMS  (CMK) │   │   Amazon DynamoDB        │        ║
-║   │   Criptografia   │   │   Metadados              │        ║
-║   └───────────┬──────┘   └─────────────────────────┘        ║
-║               │                                              ║
-║   ┌───────────▼──────────────────────────────────────┐      ║
-║   │   Amazon S3 Standard   (0 – 365 dias)             │      ║
-║   │   {tenantId}/{documentId}/{filename}               │      ║
-║   └───────────────────────┬──────────────────────────┘      ║
-║              Lifecycle Policy → 365 dias                     ║
-║   ┌───────────────────────▼──────────────────────────┐      ║
-║   │   Amazon S3 Glacier Deep Archive  (365d+)         │      ║
-║   └───────────────────────┬──────────────────────────┘      ║
-║                   Evento S3 │                                ║
-║              ┌──────────────▼────────────┐                  ║
-║              │  λ archive-trigger        │──▶  Amazon SNS   ║
-║              │  DynamoDB · SNS           │    (ARCHIVED)    ║
-║              └───────────────────────────┘                  ║
-║                                                              ║
-║   Amazon CloudWatch Logs  ·  AWS IAM Roles                  ║
-╚══════════════════════════════════════════════════════════════╝
+```mermaid
+flowchart LR
+  M[main.yaml] --> I[iam<br>permissões]
+  M --> O[monitoring<br>logs e avisos]
+  I --> S[storage<br>KMS e S3]
+  S --> D[database<br>DynamoDB]
+  I --> C[compute<br>Lambdas]
+  O --> C
+  S --> C
+  D --> C
+  C --> A[api<br>API Gateway]
 ```
 
----
+| Rota | Função | O que faz |
+| --- | --- | --- |
+| `POST /documents/upload-url` | access-verifier | URL temporária para enviar |
+| `GET /documents/download-url/{documentId}` | access-verifier | URL temporária para baixar |
+| `GET /documents` | metadata-handler | Lista os documentos do cliente |
+| `DELETE /documents/{documentId}` | metadata-handler | Marca como apagado |
 
-## ⚙️ Componentes de Infraestrutura
-
-| Serviço | Recurso | Finalidade |
-|---------|---------|-----------|
-| 🌐 **API Gateway** | REST API · 4 rotas | Ponto de entrada para o backend MVP |
-| ⚡ **Lambda** | `access-verifier` | Validação de JWT + geração de Pre-signed URLs |
-| ⚡ **Lambda** | `metadata-handler` | CRUD de metadados no DynamoDB + eventos SNS |
-| ⚡ **Lambda** | `archive-trigger` | Atualiza DynamoDB após transição S3 → Glacier |
-| 🗄️ **S3 Standard** | `docsaas-standard-*` | Armazenamento ativo de documentos (0–365 dias) |
-| 🧊 **S3 Glacier** | `docsaas-glacier-*` | Arquivo histórico (365+ dias, ~95% mais barato) |
-| 📊 **DynamoDB** | `docsaas-documents-*` | Metadados dos documentos (nome, dono, localização) |
-| 🔐 **KMS** | Customer Managed Key | Criptografia em repouso — S3 + DynamoDB |
-| 🛡️ **IAM** | 3 Roles Lambda | Controle de acesso com menor privilégio por função |
-| 📋 **CloudWatch** | Log Group (30 dias) | Logs JSON estruturados de todas as funções Lambda |
-| 📣 **SNS** | Tópico de eventos | Notificações — UPLOADED · ARCHIVED · ERROR |
-
----
-
-## 📁 Estrutura do Repositório
-
-```
-.
-├── 📄 main.yaml                    # Template raiz — orquestra todas as nested stacks
-│
-├── 📂 templates/
-│   ├── iam.yaml                    # Roles e políticas IAM das Lambdas          [stack 1]
-│   ├── monitoring.yaml             # CloudWatch Log Group + SNS Topic            [stack 2]
-│   ├── storage.yaml                # KMS CMK + S3 Standard + S3 Glacier          [stack 3]
-│   ├── database.yaml               # Tabela DynamoDB e GSI                       [stack 4]
-│   ├── compute.yaml                # Funções Lambda (Node.js 24.x)               [stack 5]
-│   └── api.yaml                    # API Gateway REST e rotas                    [stack 6]
-│
-├── 📂 lambda/
-│   ├── access-verifier/
-│   │   ├── index.js                # Validação JWT + lógica de Pre-signed URL
-│   │   ├── package.json
-│   │   └── README.md
-│   ├── metadata-handler/
-│   │   ├── index.js                # CRUD DynamoDB + publicação de eventos SNS
-│   │   ├── package.json
-│   │   └── README.md
-│   ├── archive-trigger/
-│   │   ├── index.js                # Atualização de storageClass na transição Glacier
-│   │   ├── package.json
-│   │   └── README.md
-│   └── test-local.js               # Script de testes locais — sem AWS necessário
-│
-├── 📂 docs/
-│   ├── architecture.md             # Architecture Decision Records (ADR)
-│   ├── api-contract.md             # Referência completa da API
-│   ├── data-model.md               # Schema DynamoDB + estrutura S3
-│   ├── security.md                 # Modelo de segurança + IAM + auditoria
-│   └── simulation-guide.md         # Guia de deploy e testes locais
-│
-├── .env.example                    # Referência de variáveis de ambiente (equipe MVP)
-└── README.md
-```
-
----
-
-## 🔗 Cadeia de Dependências entre Stacks
-
-O template raiz `main.yaml` provisiona as nested stacks na seguinte ordem de dependência:
-
-```
-main.yaml
- │
- ├─▶ [1] iam.yaml          sem dependências externas
- ├─▶ [2] monitoring.yaml   sem dependências externas
- ├─▶ [3] storage.yaml      exporta → KMSKeyArn · nomes dos buckets S3
- ├─▶ [4] database.yaml     requer  → KMSKeyArn
- ├─▶ [5] compute.yaml      requer  → IAM Roles · S3 · DynamoDB · SNS · CloudWatch
- └─▶ [6] api.yaml          requer  → ARNs das Lambdas
-```
-
----
-
-## 🚀 Como Começar
-
-### Pré-requisitos
+## Testar sem conta AWS
 
 ```bash
-# Python + cfn-lint para validação dos templates
+git clone https://github.com/victorsitta/CloudFormation-TCC.git
+cd CloudFormation-TCC
 pip install cfn-lint
-
-# Node.js 18+ para testes locais das Lambdas
-node --version
-```
-
-### 1 — Validar todos os templates *(sem conta AWS)*
-
-```bash
-cfn-lint templates/iam.yaml \
-         templates/monitoring.yaml \
-         templates/storage.yaml \
-         templates/database.yaml \
-         templates/compute.yaml \
-         templates/api.yaml \
-         main.yaml
-```
-
-### 2 — Executar testes locais das Lambdas *(sem conta AWS)*
-
-```bash
+cfn-lint templates/*.yaml main.yaml
 node lambda/test-local.js
 ```
 
-### 3 — Deploy na AWS *(Free Tier elegível)*
+No PowerShell, troque `templates/*.yaml` por `(Get-ChildItem templates\*.yaml).FullName`.
 
-```bash
-# Criar bucket para hospedar os templates das nested stacks
-aws s3 mb s3://docsaas-cfn-templates-{seu-nome}
-aws s3 cp templates/ s3://docsaas-cfn-templates-{seu-nome}/templates/ --recursive
+<details>
+<summary>Ver a saída do teste local</summary>
+<br>
+<img src="docs/imagens/teste-local.webp" width="560" alt="Saída do teste local com os quatro cenários">
+</details>
 
-# Deploy completo da stack
-aws cloudformation create-stack \
-  --stack-name docsaas-simulation \
-  --template-body file://main.yaml \
-  --capabilities CAPABILITY_NAMED_IAM \
-  --parameters \
-    ParameterKey=Environment,ParameterValue=simulation \
-    ParameterKey=ProjectName,ParameterValue=docsaas \
-    ParameterKey=TemplatesBucketName,ParameterValue=docsaas-cfn-templates-{seu-nome}
+O `cfn-lint` passa sem erros nem avisos. O teste local confere a leitura do token, o caminho no S3 e o formato dos eventos; ele não chama as Lambdas nem a AWS.
 
-# Consultar os Outputs após CREATE_COMPLETE (~3–5 min)
-aws cloudformation describe-stacks \
-  --stack-name docsaas-simulation \
-  --query 'Stacks[0].Outputs'
+## Documentação
 
-# Remover a stack após a apresentação (evita custos do KMS)
-aws cloudformation delete-stack --stack-name docsaas-simulation
-```
+| Página | O que tem |
+| --- | --- |
+| [Arquitetura](docs/wiki/01-arquitetura.md) | As peças, os fluxos e a ordem dos templates |
+| [Rotas](docs/wiki/02-rotas.md) | O que enviar e o que volta |
+| [Dados e arquivos](docs/wiki/03-dados-e-arquivos.md) | Tabela, índice e pastas no S3 |
+| [Segurança](docs/wiki/04-seguranca.md) | Isolamento, permissões e criptografia |
+| [Lambdas](docs/wiki/05-lambdas.md) | As três funções e suas variáveis |
+| [Publicar na AWS](docs/wiki/06-publicar-na-aws.md) | Passo a passo, custo e como remover |
+| [O que falta](docs/wiki/07-o-que-falta.md) | As pendências e onde corrigir cada uma |
 
----
+A documentação original da entrega continua em [`docs/`](docs/), em inglês, com as [decisões de arquitetura](docs/architecture.md).
 
-## 🔒 Isolamento Multi-Tenant
-
-Cada documento é armazenado com um prefixo S3 exclusivo do tenant:
+## Pastas
 
 ```
-{tenantId}/{documentId}/{filename}
-
-  tenant_acme/doc_ABC123/contrato-2024.pdf     ← somente Acme acessa
-  tenant_xyz/doc_DEF456/proposta.docx          ← somente XYZ acessa
+main.yaml        junta os seis templates
+templates/       iam, monitoring, storage, database, compute e api
+lambda/          código das três funções e o teste local
+docs/            wiki, imagens e documentos da entrega
 ```
 
-A Lambda `access-verifier` extrai o `tenantId` do JWT e restringe todas as Pre-signed URLs geradas ao prefixo daquele tenant. Tentativas de acesso cruzado são rejeitadas na camada de aplicação (`HTTP 403`) e bloqueadas independentemente pelas condições das roles IAM na camada AWS.
+## Em que pé está
+
+- **Pronto:** os templates, validados pelo `cfn-lint`, e o código das três funções.
+- **A publicação ainda não coloca esse código no ar.** O `compute.yaml` cria as Lambdas com um código provisório, que só confirma que foi chamado. Ligar o código real pede também ajustes de permissão, uma rota e o evento de arquivamento. Tudo está listado em [O que falta](docs/wiki/07-o-que-falta.md).
+- **Fora do escopo do TCC:** conferir a assinatura do token, WAF, VPC e mais de uma região.
 
 ---
 
-## 📊 Parâmetros CloudFormation
-
-| Parâmetro | Padrão | Descrição |
-|-----------|--------|-----------|
-| `Environment` | `simulation` | Ambiente de execução — sufixo aplicado a todos os recursos |
-| `ProjectName` | `docsaas` | Prefixo aplicado a todos os nomes de recursos |
-| `RetentionDays` | `30` | Período de retenção dos logs no CloudWatch (dias) |
-| `ArchiveDays` | `365` | Dias até os objetos S3 transitarem para o Glacier |
-| `TemplatesBucketName` | `docsaas-cfn-templates` | Bucket S3 que hospeda os templates das nested stacks |
-
----
-
-## 💰 Estimativa de Custos
-
-| Serviço | Free Tier | Custo Demo |
-|---------|-----------|------------|
-| Lambda | 1M requisições/mês | **R$ 0,00** |
-| API Gateway | 1M chamadas/mês | **R$ 0,00** |
-| DynamoDB | 25 GB + 25 WCU/RCU | **R$ 0,00** |
-| S3 Standard | 5 GB | **R$ 0,00** |
-| CloudWatch | 5 GB de logs | **R$ 0,00** |
-| SNS | 1M publicações/mês | **R$ 0,00** |
-| **KMS CMK** | — | **~R$ 5,00/mês** |
-
-> ⚠️ A chave KMS Customer Managed Key é o único recurso com custo fixo mensal. Execute `aws cloudformation delete-stack` após a apresentação para encerrar todas as cobranças.
-
----
-
-## 📚 Documentação
-
-| Documento | Descrição |
-|-----------|-----------|
-| [`docs/architecture.md`](docs/architecture.md) | Architecture Decision Records — justificativa de cada decisão técnica |
-| [`docs/api-contract.md`](docs/api-contract.md) | Referência completa da API — endpoints, schemas, eventos SNS |
-| [`docs/data-model.md`](docs/data-model.md) | Schema DynamoDB, estrutura S3, diagramas de fluxo de dados |
-| [`docs/security.md`](docs/security.md) | Modelo de segurança, roles IAM, criptografia, logs de auditoria |
-| [`docs/simulation-guide.md`](docs/simulation-guide.md) | Guia passo a passo de deploy e testes locais |
-
----
-
-<div align="center">
-
-*Desenvolvido com ❤️ — TCC · AWS CloudFormation · Serverless*
-
-</div>
+Trabalho de conclusão de curso de João Victor Sitta. Licença [MIT](LICENSE).
